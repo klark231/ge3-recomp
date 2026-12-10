@@ -206,7 +206,8 @@ final class TextPort {
     // first row's TextId. Finding them reads the start of each of the ~88,000 entries (a few minutes on a phone's
     // storage), so the list is kept in <cacheDir>/text_tables.idx with the archives' sizes and times, and made again
     // only when they change (another game version).
-    private static List<Entry> textIndex(File packs, List<String> names, File cacheDir) throws IOException {
+    private static List<Entry> textIndex(File packs, List<String> names, File cacheDir, ModFiles.Progress progress)
+            throws IOException {
         StringBuilder sig = new StringBuilder("ge3 text tables 1");
         for (String name : names) {
             File h = new File(packs, name + ".pkh"), k = new File(packs, name + ".pk");
@@ -235,6 +236,8 @@ final class TextPort {
         }
         List<Entry> out = new ArrayList<>();
         Set<Integer> seen = new HashSet<>();
+        long total = 0, done = 0;
+        for (String name : names) total += Math.max(0, (new File(packs, name + ".pkh").length() - 8) / 24);
         for (String name : names) {
             byte[] h = Files.readAllBytes(new File(packs, name + ".pkh").toPath());
             if (h.length < 8) continue;
@@ -242,6 +245,9 @@ final class TextPort {
             int count = b.getInt(4);
             try (RandomAccessFile pk = new RandomAccessFile(new File(packs, name + ".pk"), "r")) {
                 for (int i = 0; i < count && 8 + i * 24 + 24 <= h.length; i++) {
+                    if ((++done & 255) == 0)
+                        progress.at("Finding the game's text (only the first time): " + name + " " + i + "/" + count,
+                                (int) (5 + 75 * done / Math.max(1, total)));
                     Entry e = new Entry();
                     e.archive = name;
                     e.hash = b.getInt(8 + i * 24);
@@ -274,7 +280,8 @@ final class TextPort {
 
     // modRomfs: the mod's romfs/ folder; packs: the game's resource/target/nx/pack/mount/retail; cacheDir: where the
     // index of the game's text tables is kept (text_tables.idx)
-    static Result port(File modRomfs, File packs, File cacheDir) throws IOException {
+    static Result port(File modRomfs, File packs, File cacheDir, ModFiles.Progress progress) throws IOException {
+        if (progress == null) progress = (what, p) -> { };
         Result r = new Result();
         // The mod's text tables, by language
         Map<String, Map<String, Map<String, Map<String, String>>>> mod = new HashMap<>();  // language -> file -> rows
@@ -325,8 +332,14 @@ final class TextPort {
         List<GameTable> game = new ArrayList<>();
         Map<String, RandomAccessFile> open = new HashMap<>();
         try {
-            for (Entry e : textIndex(packs, names, cacheDir)) {
+            List<Entry> index = textIndex(packs, names, cacheDir, progress);
+            int candidates = 0, looked = 0;
+            for (Entry e : index)
+                if (firstIds.contains(e.firstId)) candidates++;
+            for (Entry e : index) {
                 if (!firstIds.contains(e.firstId)) continue;
+                progress.at("Reading the game's text tables: " + (++looked) + " of " + candidates,
+                        80 + 15 * looked / Math.max(1, candidates));
                 RandomAccessFile pk = open.get(e.archive);
                 if (pk == null) open.put(e.archive, pk = new RandomAccessFile(new File(packs, e.archive + ".pk"), "r"));
                 byte[] data = read(pk, e, Integer.MAX_VALUE);
@@ -384,7 +397,10 @@ final class TextPort {
         // The game's table with the mod's lines in it, under its hash
         File out = new File(modRomfs, "resource/pkhash");
         Set<String> langs = new HashSet<>();
+        int written = 0;
         for (Map.Entry<GameTable, String> c : choice.entrySet()) {
+            progress.at("Putting the mod's lines in: " + (++written) + " of " + choice.size(),
+                    95 + 5 * written / Math.max(1, choice.size()));
             GameTable g = c.getKey();
             Map<String, Map<String, String>> rows = mod.get(langOf.get(c.getValue())).get(c.getValue());
             byte[] data;

@@ -219,7 +219,17 @@ final class ModFiles {
     // folder made is in lastImported.
     static volatile File lastImported;
 
-    static synchronized String importZip(ContentResolver cr, Uri uri, File data) throws IOException {
+    // How far a long import is (WorkDialog shows it): what's being done, and 0-100 (negative: not known)
+    interface Progress {
+        void at(String what, int percent);
+    }
+
+    static String importZip(ContentResolver cr, Uri uri, File data) throws IOException {
+        return importZip(cr, uri, data, null);
+    }
+
+    static synchronized String importZip(ContentResolver cr, Uri uri, File data, Progress progress) throws IOException {
+        if (progress != null) progress.at("Unpacking the mod…", -1);
         String filename = displayName(cr, uri);
         File mods = modsDir(data);
         Files.createDirectories(mods.toPath());
@@ -272,8 +282,9 @@ final class ModFiles {
                         : "nothing for the game in it (no romfs/, resource/ or cheats/ folder)");
             ArcPort.Result ported = ArcPort.portTree(new File(work, "romfs"));
             // Loose text tables (text/us/*_us.u16...): put into the game's own, which are in its archives
+            if (progress != null) progress.at("Looking for text tables in the mod…", -1);
             TextPort.Result text = TextPort.port(new File(work, "romfs"),
-                    new File(romfs(data), "resource/target/nx/pack/mount/retail"), data);
+                    new File(romfs(data), "resource/target/nx/pack/mount/retail"), data, progress);
             File dest = freeDir(data, folderName(filename, "Mod"));
             if (!work.renameTo(dest)) throw new IOException("can't make " + dest.getName());
             work = null;

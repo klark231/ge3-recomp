@@ -818,13 +818,23 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
             new SettingsMenu(this, controls).show();
             return;
         }
-        Toast.makeText(this, request == IMPORT_MOD ? "Adding the mod… (a text mod: a few minutes the first time, then seconds)" : "Adding the cheats…", Toast.LENGTH_SHORT).show();
+        WorkDialog work = null;
+        if (request == IMPORT_MOD) {
+            // A progress bar while it runs: a text mod reads the game's archives (minutes the first time)
+            work = new WorkDialog(this, "Adding the mod",
+                    "Unpacking it into the mods folder. A text mod also has its lines put into the game's own text "
+                            + "tables: the first one takes a few minutes (the game's text is found once), later ones seconds.");
+            work.show();
+        } else {
+            Toast.makeText(this, "Adding the cheats…", Toast.LENGTH_SHORT).show();
+        }
+        final WorkDialog progress = work;
         new Thread(() -> {
             String done;
             boolean game = false;
             try {
                 if (request == IMPORT_MOD) {
-                    done = "Mod added: " + ModFiles.importZip(getContentResolver(), uri, data);
+                    done = "Mod added: " + ModFiles.importZip(getContentResolver(), uri, data, progress);
                     File made = ModFiles.lastImported;
                     game = made != null && new File(made, "romfs").isDirectory();
                 } else {
@@ -839,6 +849,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
             }
             final String msg = done;
             final boolean restart = game;
+            if (progress != null) progress.close();
             runOnUiThread(() -> {
                 if (restart) restartPending = true;
                 SettingsMenu.modMessage = msg + (restart ? " Its game files load the next time the game starts." : "");
