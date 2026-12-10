@@ -28,8 +28,8 @@ import java.util.zip.ZipOutputStream;
 // zip, replaced by one from a zip or a folder (backed up first), and backups restored. The port keeps the Switch's files
 // as they are, so a save from the Switch (JKSV, Checkpoint), Eden or Yuzu goes in as it is. GOD EATER 3's save is folders:
 // SYSTEMDATA/systemdata.bin and SAVEDATA<nn>/savedata<nn>.bin + param<nn>.sfo per slot, so files keep their path from
-// the folder that holds those (a zip may wrap them in a folder or two of its own). (No Steam conversion: the PC
-// version's save format isn't known here yet.)
+// the folder that holds those (a zip may wrap them in a folder or two of its own). A Steam save (899440/remote) is
+// turned into the Switch's on the way in (SteamSave).
 final class SaveFiles {
     private static final int KEEP_BACKUPS = 10;
 
@@ -133,6 +133,7 @@ final class SaveFiles {
     // The picked save in place of this one (backed up first): every file as it is
     static String install(File data, Incoming in) throws IOException {
         if (in.files.isEmpty()) throw new IOException("no God Eater 3 save in it");
+        String steam = SteamSave.convert(data, in);  // (reads the save here as the template: before the backup moves nothing)
         String before = backup(data);
         File dir = saveDir(data);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't write " + dir);
@@ -143,7 +144,9 @@ final class SaveFiles {
             writeFile(to, f.getValue());
         }
         clearPending(data);
-        StringBuilder m = new StringBuilder().append(in.files.size()).append(" save file(s) imported.");
+        StringBuilder m = new StringBuilder();
+        if (steam != null) m.append(steam).append(' ');
+        m.append(in.files.size()).append(" save file(s) imported.");
         if (before != null) m.append(" The save before is backed up as ").append(before).append('.');
         return m.toString();
     }
@@ -154,6 +157,16 @@ final class SaveFiles {
         Map<String, byte[]> files = current(data);
         return new Zip("ge3-save " + stamp() + ".zip", zip(files, "save/"),
                 "Save exported (" + files.size() + " files): for the Switch (JKSV, Checkpoint), Eden or Yuzu as it is.");
+    }
+
+    // The port's save as Steam's, in remote/ (what goes in <Steam>\\userdata\\<id>\\899440\\remote)
+    static Zip exportSteam(File data) throws IOException {
+        StringBuilder notes = new StringBuilder();
+        Map<String, byte[]> files = SteamSave.exportFiles(data, notes);
+        if (files == null) throw new IOException("no save here yet");
+        return new Zip("ge3-steam-save " + stamp() + ".zip", zip(files, "remote/"),
+                "Steam save exported (" + files.size() + " files): put what's in remote/ in Steam's userdata\\<id>\\899440\\remote "
+                        + "with Steam closed. " + notes);
     }
 
     private static Map<String, byte[]> current(File data) throws IOException {

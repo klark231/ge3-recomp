@@ -700,13 +700,13 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
                         "application/octet-stream"}), SAVE_ZIP);
     }
 
-    void exportSave() {
+    void exportSave(boolean steam) {
         File data = SettingsMenu.gameFolder(this);
         if (data == null) return;
-        Toast.makeText(this, "Packing…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, steam ? "Converting…" : "Packing…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
-                SaveFiles.Zip z = SaveFiles.exportSwitch(data);
+                SaveFiles.Zip z = steam ? SaveFiles.exportSteam(data) : SaveFiles.exportSwitch(data);
                 runOnUiThread(() -> saveZip(z));
             } catch (java.io.IOException | RuntimeException e) {
                 saveDone("Couldn't export it: " + e.getMessage());

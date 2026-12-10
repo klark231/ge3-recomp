@@ -53,10 +53,20 @@ ones) or from Noto Sans SC (`--fallback`, or the phone's own). In Termux:
 
 Import the zip in Settings → Mods and set Game language to Traditional Chinese.
 
-: `resource/pkhash/<8 hex digits>[.ext]` in a mod
+Files named by hash: `resource/pkhash/<8 hex digits>[.ext]` in a mod
 takes the place of the entry with that key in the `.pkh` index (CRC-32/BZIP2 of the path the game asks for). The port
 puts those files into the archive itself (a copy of its index pointing past the end of the `.pk`, read from
 `<data>/pkhash/`), since the game looks some files up by hash alone.
+
+## Saves
+
+**Settings → Saves** exports the save as a zip (it works as it is on the Switch with JKSV or Checkpoint, Eden and Yuzu)
+and imports one, backing up the save that was there first. A **Steam** save imports too: pick the `899440` folder from
+Steam's `userdata/<your id>/` (or a zip of it) and it is converted for the Switch on the way in. The photos are left
+out (the PC keeps them at 1920x1080), and the recent rooms list comes from the save that was here. **Export for Steam**
+goes the other way: a zip with `remote/` to put in Steam's `userdata/<your id>/899440/remote` with Steam closed; what
+only the PC has (its recent rooms list, photos and options) comes from the last Steam save imported. A Steam save
+imported and exported again comes out the same. `tools/ge3_steam_save.py` does both conversions on a PC or in Termux.
 
 ## Reporting a problem
 

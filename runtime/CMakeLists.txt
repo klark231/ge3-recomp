@@ -49,6 +49,7 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/bcn.cpp
   src/nnsdk/nvn/astc.cpp
   src/nnsdk/nvn/executor.cpp
+  src/nnsdk/nvn/compute_order.cpp
   src/nnsdk/nvn/gpu_memory.cpp
   src/nnsdk/nvn/memory.cpp
   src/nnsdk/nvn/layout.cpp

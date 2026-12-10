@@ -40,6 +40,8 @@
 #include <unordered_map>
 
 #include "nnsdk/nvn/commands.h"
+#include "nnsdk/nvn/big_stack.h"
+#include "nnsdk/nvn/compute_order.h"
 #include "nnsdk/nvn/res_probe.h"
 #include "nnsdk/os.h"
 #include "nnsdk/watch.h"
@@ -2693,6 +2695,11 @@ private:
     std::chrono::steady_clock::time_point pipelines_saved_at_ = std::chrono::steady_clock::now();
     void load_pipeline_cache();
     void save_pipeline_cache();
+    // A pipeline that took over 1 s since the last save (any thread): the next save does not wait (save_pipeline_cache).
+    std::atomic<bool> slow_since_save_{false};
+    void note_pipeline_time(uint64_t us) {
+        if (us > 1'000'000) slow_since_save_.store(true, std::memory_order_relaxed);
+    }
     // Cada pool (4096 sets) cuesta unos MB de memoria de la GPU: tope por envío y lo que se guarda tras un pico.
     static constexpr size_t kMaxDescriptorPools = 32, kKeptDescriptorPools = 2;
     // Memoria que el driver tiene reservada para el proceso (incluye la interna, que no pasa por mis contadores).
@@ -3002,6 +3009,10 @@ private:
     bool gpu_work_ = true, work_after_pass_ = true;
     void note_gpu_work() { gpu_work_ = work_after_pass_ = true; }
     bool skip_redundant_barriers_ = false, pass_end_is_barrier_ = false;  // interruptores (read_flags)
+    // Settings -> Performance -> Lighter compute barriers (compute_order.h): on unless <datos>/sin_barreras_compute or
+    // compute_order turned itself off (read_flags).
+    bool narrow_compute_ = false;
+    uint64_t prof_cdispatches_ = 0, prof_dispatches_narrow_ = 0;
     uint64_t prof_full_barriers_ = 0, prof_barriers_redundant_ = 0, prof_barriers_after_pass_ = 0, prof_barriers_skipped_ = 0;
     // finish() de un envío partido a mitad (maybe_split): sin vaciar overlays ni hacer aparte los borrados diferidos
     bool splitting_ = false;
@@ -4305,7 +4316,7 @@ bool Executor::init() {
     if (!c) return false;
     load_pipeline_cache();
     warm_started_ = true;
-    std::thread([this] { warm_up(); }).detach();  // vive lo que el proceso (como el de NvnSubmit)
+    start_big_stack_thread([this] { warm_up(); });  // vive lo que el proceso (como el de NvnSubmit); big_stack.h
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pci.queueFamilyIndex = c->queue_family;
@@ -4398,7 +4409,10 @@ bool Executor::init() {
 void Executor::wait_slot(InFlight& f) {
     if (!f.pending) return;
     auto t0 = std::chrono::steady_clock::now();
-    if (vkWaitForFences(vk()->device, 1, &f.fence, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST) crumb_report();
+    if (vkWaitForFences(vk()->device, 1, &f.fence, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST) {
+        corder::gpu_lost();
+        crumb_report();
+    }
     const auto waited_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     prof_gpu_wait_us_ += waited_ns / 1000;
     g_drop_stats.wait_ns.fetch_add(static_cast<uint64_t>(waited_ns), std::memory_order_relaxed);
@@ -4660,6 +4674,7 @@ void Executor::finish(bool wait) {
     recording_ = false;
     if (r != VK_SUCCESS) {
         NVN_LOG("vkQueueSubmit: %s\n", vk_result_name(r));
+        if (r == VK_ERROR_DEVICE_LOST) corder::gpu_lost();
         crumb_report();
     } else {
         {
@@ -6271,6 +6286,10 @@ void Executor::read_flags() {
     merge_passes_ = NVN_FLAG("pases_unidos");
     subset_passes_ = !NVN_FLAG("sin_subconjuntos");
     async_pipelines_ = !NVN_FLAG("sin_pipelines_async");
+    if (const bool narrow = corder::available() && !NVN_FLAG("sin_barreras_compute"); narrow != narrow_compute_) {
+        narrow_compute_ = narrow;
+        NVN_LOG("lighter compute barriers: %s\n", narrow ? "on" : "off (full barriers around every dispatch)");
+    }
     wait_pipelines_ = !NVN_FLAG("sin_espera_pipelines");
     low_table_ = !NVN_FLAG("sin_tabla_baja");
     separate_tables_ = !NVN_FLAG("sin_tablas_separadas");
@@ -9825,11 +9844,22 @@ void Executor::full_barrier(bool fragments_only) {
     }
     gpu_work_ = work_after_pass_ = false;
     fragments_barrier_open_ = false;
+    corder::covered(cmd_);  // (lighter compute barriers) this one covers what the last dispatches owe
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0,
                          nullptr, 0, nullptr);
+    if (narrow_compute_) corder::full_barrier_recorded(cmd_);
 }
 
 void Executor::barrier(bool fragments_only) {
+    // Lighter compute barriers: since the last full barrier only the game's dispatches (no pass open, nothing else
+    // recorded): what they owe is settled before the next work by compute_order, so this one has nothing left to do.
+    if (narrow_compute_ && !in_render_pass_ && !pending_barrier_ && !fragments_barrier_open_ &&
+        corder::compute_only(cmd_)) {
+        if (!split_why_) split_why_ = "barrera";
+        st_.rt_dirty = true;
+        corder::note_saved();
+        return;
+    }
     // La aplazada va en esta: solo de fragmentos si las dos lo son
     if (pending_barrier_) fragments_only = fragments_only && pending_fragments_only_;
     pending_barrier_ = false;  // esta la cubre
@@ -12995,7 +13025,7 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
                                                                                                   : 2;
             NVN_LOG("pipelines: %d worker thread(s) on the slow cores and %d helper(s)\n", pinned, helpers);
             for (int k = 0; k < pinned + helpers; k++)
-                std::thread([this, k, pinned] { async_loop(k >= pinned); }).detach();  // viven lo que el proceso
+                start_big_stack_thread([this, k, pinned] { async_loop(k >= pinned); });  // viven lo que el proceso
         }
         {
             std::lock_guard lock(async_mutex_);
@@ -13029,6 +13059,7 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
     const uint64_t created_us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - created_at).count();
     prof_pipeline_us_ += created_us;
+    note_pipeline_time(created_us);
     if (created_us > 100000) {  // las que paran el frame: de qué draw y por qué no fue en segundo plano
         static int logged_slow = 0;
         if (nvn::first_times(logged_slow, 64)) {
@@ -15562,6 +15593,7 @@ VkPipeline Executor::compute_pipeline(const ProgramStage& cs, Layout& l) {
     const uint64_t created_us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - created_at).count();
     prof_pipeline_us_ += created_us;
+    note_pipeline_time(created_us);
     static int logged_slow = 0;
     if (created_us > 100000 && nvn::first_times(logged_slow, 32))
         NVN_LOG("pipeline de compute en NvnSubmit, %llu ms: %016llx\n", static_cast<unsigned long long>(created_us / 1000),
@@ -17356,7 +17388,15 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     vkUpdateDescriptorSets(vk()->device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, 0, 1, &set, 0, nullptr);
     if (bindless) vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, nvnshader::kBindlessSet, 1, &bindless, 0, nullptr);
-    barrier();  // lo que leyeron draws anteriores de un overlay que este compute va a pisar
+    // Lo que leyeron draws anteriores de un overlay que este compute va a pisar. Lighter compute barriers: with only
+    // dispatches since the last full barrier, a compute -> compute one if the last dispatch owes it (none otherwise).
+    if (narrow_compute_ && !in_render_pass_ && !pending_barrier_ && !fragments_barrier_open_ && corder::compute_only(cmd_)) {
+        corder::before_dispatch(cmd_);
+        corder::note_saved();
+        st_.rt_dirty = true;
+    } else {
+        barrier();
+    }
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, 0, 1, &set, 0, nullptr);
     if (bindless) vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipeline, nvnshader::kBindlessSet, 1, &bindless, 0, nullptr);
@@ -17374,10 +17414,19 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     // todavía; por si el juego cuenta con eso, la completa.
     if (fragments_barrier_open_) full_barrier();
     if (gpu_groups)
-        vkCmdDispatchIndirect(cmd_, gpu_groups, gpu_groups_offset);
+        corder::cmd_dispatch_indirect(cmd_, gpu_groups, gpu_groups_offset);
     else
-        vkCmdDispatch(cmd_, x, y, z);
-    barrier();
+        corder::cmd_dispatch(cmd_, x, y, z);
+    // The barrier after it: owed (compute_order records it before whatever else comes) with lighter compute barriers,
+    // unless its writes go back to the game's memory now (writebacks) or the command buffer has no slot.
+    if (narrow_compute_ && writebacks.empty() && !crumbs_on_ && !fill_quirk_ && corder::compute_only(cmd_)) {
+        corder::dispatched(cmd_);
+        corder::note_saved();
+        prof_dispatches_narrow_++;
+    } else {
+        barrier();
+    }
+    prof_cdispatches_++;
     if (crumbs_on_)
         crumb_end();
     else if (fill_quirk_)
@@ -18120,13 +18169,20 @@ void Executor::save_pipeline_cache() {
         pipelines_created_ += warm;
         last_pipeline_frame_ = frame_;
     }
-    if (!pipeline_cache_ || pipelines_created_ == pipelines_saved_) return;
+    // A pipeline that took over a second (slow_since_save_; Polar's "A pipeline cache that never saved a cold first 3D
+    // frame"): saved at the next check (every 10 s) after one second without new ones, at most every 20 s, not after
+    // up to 3 min. A run that ends meanwhile (the game crashes, Android kills it in the background, the player swipes
+    // it away: no save at exit) otherwise built those again at the next start, with the same hitches.
+    const bool slow = slow_since_save_.load(std::memory_order_relaxed);
+    if (!pipeline_cache_ || (pipelines_created_ == pipelines_saved_ && !slow)) return;
     const bool quick = NVN_FLAG("pipelines_guardado_rapido");
-    if (frame_ < last_pipeline_frame_ + (quick ? 60 : 120)) return;
+    if (frame_ < last_pipeline_frame_ + (quick || slow ? 30 : 120)) return;
     const auto now = std::chrono::steady_clock::now();
     const uint64_t fresh = pipelines_created_ - pipelines_saved_;
-    if (!quick && now - pipelines_saved_at_ < std::chrono::seconds(fresh >= 300 ? 30 : 180)) return;
+    if (!quick && now - pipelines_saved_at_ < std::chrono::seconds(slow ? 20 : fresh >= 300 ? 30 : 180)) return;
     if (cache_saving_.exchange(true)) return;
+    if (slow) NVN_LOG("caché de pipelines: guardada antes (una tardó más de 1 s)\n");
+    slow_since_save_.store(false, std::memory_order_relaxed);
     pipelines_saved_ = pipelines_created_;
     pipelines_saved_at_ = now;
     const VkDevice device = vk()->device;
@@ -18387,6 +18443,7 @@ void Executor::async_loop(bool helper) {
         }
         if (p) record_pipeline(job.rec);
         if (ok) prof_async_ns_.fetch_add(ns, std::memory_order_relaxed);
+        if (ok) note_pipeline_time(static_cast<uint64_t>(ns) / 1000);
     }
 }
 
@@ -19108,6 +19165,14 @@ void Executor::profile_frame() {
                 prof_barriers_redundant_ / double(period), prof_barriers_after_pass_ / double(period),
                 prof_barriers_skipped_ / double(period), pass_end_is_barrier_ ? " y _pase" : "");
         prof_full_barriers_ = prof_barriers_redundant_ = prof_barriers_after_pass_ = prof_barriers_skipped_ = 0;
+        {
+            const corder::Stats cs = corder::take_stats();
+            NVN_LOG("perfil compute (por frame): %.1f dispatches (%.1f con barreras ligeras); %.1f barreras completas "
+                    "ahorradas, %.1f compute->compute, %.1f compute->todo (sin_barreras_compute%s)\n",
+                    prof_cdispatches_ / double(period), prof_dispatches_narrow_ / double(period), cs.saved / double(period),
+                    cs.compute / double(period), cs.settled / double(period), narrow_compute_ ? "" : ": encendido");
+            prof_cdispatches_ = prof_dispatches_narrow_ = 0;
+        }
         NVN_LOG("perfil pases_unidos (por frame): %.1f pases con adjuntos de más, %.1f cambios de targets sin cortar%s\n",
                 prof_passes_merged_ / double(period), prof_rt_merged_ / double(period), merge_passes_ ? "" : " (apagado)");
         prof_passes_merged_ = prof_rt_merged_ = 0;
@@ -19463,7 +19528,8 @@ private:
     void start_locked() {
         if (started_) return;
         started_ = true;
-        std::thread([this] { loop(); }).detach();  // vive lo que el proceso: sin join (al salir no hay terminate)
+        // (8 MiB of stack: the executor makes pipelines on it; big_stack.h)
+        start_big_stack_thread([this] { loop(); });  // vive lo que el proceso: sin join (al salir no hay terminate)
     }
     void drain_locked(std::unique_lock<std::mutex>& lock) {
         done_cv_.wait(lock, [&] { return jobs_.empty() && !busy_; });

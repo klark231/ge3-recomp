@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "nnsdk/nvn/commands.h"
+#include "nnsdk/nvn/big_stack.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/hud.h"
@@ -1033,7 +1034,7 @@ void start_warmup() {
     if (NVN_FLAG("sin_cache_spirv")) return;
     const std::string dir = data_dir();
     if (access((dir + kPackName).c_str(), R_OK) != 0 && access((dir + kGamePackName).c_str(), R_OK) != 0) return;
-    std::thread(warmup_loop, dir).detach();  // lives as long as the process
+    nvn::start_big_stack_thread([dir] { warmup_loop(dir); });  // lives as long as the process (big_stack.h)
 }
 
 bool known_stage(const Snapshot& s) {
@@ -1102,7 +1103,7 @@ void prefetch(uint64_t code, const void* control) {
     if (!code || !NVN_FLAG("precarga_shaders")) return;
     static std::once_flag started;
     std::call_once(started, [] {
-        std::thread(prefetch_loop).detach();  // vive lo que el proceso
+        nvn::start_big_stack_thread(prefetch_loop);  // vive lo que el proceso (big_stack.h: crea pipelines de compute)
     });
     const uint64_t id = code ^ (reinterpret_cast<uint64_t>(control) * 0x9E3779B97F4A7C15ull);
     {
@@ -1341,7 +1342,7 @@ bool nvn::ensure_translated(ProgramStage& stage, bool defer_graphics) {
                                             static_cast<const uint8_t*>(stage.control) + kControlBytes);
                     static std::once_flag started;
                     std::call_once(started, [] {
-                        for (int k = 0; k < 2; k++) std::thread(deferred_loop, k).detach();  // viven lo que el proceso
+                        for (int k = 0; k < 2; k++) nvn::start_big_stack_thread([k] { deferred_loop(k); });  // viven lo que el proceso
                     });
                     {
                         std::lock_guard lock(g_deferred_mutex);

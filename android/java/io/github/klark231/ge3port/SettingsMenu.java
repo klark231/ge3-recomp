@@ -335,15 +335,25 @@ final class SettingsMenu {
                 + "the Switch (JKSV or Checkpoint), Eden and Yuzu as it is.", "本移植版使用 Switch 存档格式，导出的存档可直接用于 Switch（JKSV 或 Checkpoint）、Eden 和 Yuzu。"));
         action(tr("Export (Switch, Eden)", "导出（Switch、Eden）"), tr("Saves a zip of the save folder.", "将存档目录打包为 ZIP。"), () -> {
             dialog.dismiss();
-            activity.exportSave();
+            activity.exportSave(false);
+        });
+        action(tr("Export for Steam", "导出至 Steam"), tr("Converts the save to the PC version's and zips it in remote/, to put in Steam's "
+                + "userdata\\<your id>\\899440\\remote with Steam closed (if Steam Cloud then asks, keep the files on this "
+                + "computer). The recent rooms list and the photos come from the last Steam save imported here.",
+                "转换为 PC 版格式并打包到 remote/ 中，请在关闭 Steam 后放入 Steam 的 userdata\\<你的 ID>\\899440\\remote（若 Steam 云提示冲突，"
+                        + "请保留本机文件）。最近房间列表与照片取自上次在此导入的 Steam 存档。"), () -> {
+            dialog.dismiss();
+            activity.exportSave(true);
         });
 
         header(tr("Import", "导入"));
         note(tr("Takes the place of this save; the one here is backed up first. The game closes right after, so it can't write "
                 + "the old save back.", "先备份当前存档再替换。导入完成后游戏会关闭，避免旧存档被写回。"));
         String[] from = {tr("From a .zip", "从 ZIP 文件"), tr("From a folder", "从文件夹")};
-        action(tr("Import a save", "导入存档"), tr("A zip or a folder with the save files: from the Switch (JKSV, Checkpoint), Eden, Yuzu or "
-                + "another copy of the port.", "选择含存档文件的 ZIP 或目录：Switch（JKSV、Checkpoint）、Eden、Yuzu 或其他移植版。"),
+        action(tr("Import a save", "导入存档"), tr("A zip or a folder with the save files: from the Switch (JKSV, Checkpoint), Eden, Yuzu, "
+                + "another copy of the port, or Steam (the 899440 folder in Steam's userdata: converted for the Switch, "
+                + "without the photos).", "选择含存档文件的 ZIP 或目录：Switch（JKSV、Checkpoint）、Eden、Yuzu、其他移植版，"
+                + "或 Steam（Steam userdata 中的 899440 文件夹：自动转换为 Switch 格式，不含照片）。"),
                 () -> dropDown(tr("Import a save", "导入存档"), from, -1, i -> {
                     dialog.dismiss();
                     activity.pickSave(i == 1);
@@ -952,6 +962,16 @@ final class SettingsMenu {
                         + "waiting, a little less heat). Off by default: if graphics glitch with it on, turn it off. Applies at once.",
                         "游戏的许多 GPU 屏障只要求先画完像素，或只清理缓存。开启后这些屏障只等待像素部分而非整个 GPU，或直接跳过（等待更少，发热略低）。默认关闭，若开启后画面异常请关闭。立即生效。"),
                 "barrier_bits", false);
+        flag(tr("Lighter compute barriers", "更轻的计算屏障"),
+                tr("The game's compute work (effects, particles) used to make the whole GPU stop and flush before and after "
+                        + "each job. On: back-to-back jobs only wait for each other, and the full stop comes once, before "
+                        + "the next drawing or copy (less GPU time and heat). Standard Vulkan 1.0, so every GPU supports it; "
+                        + "if the GPU ever crashes with it on, it turns itself off for that driver. Off: full stops as "
+                        + "before. Applies at once.",
+                        "游戏的计算任务（特效、粒子）以前在每个任务前后都让整个 GPU 停下并刷新缓存。开启后，连续的任务只互相等待，"
+                                + "完整停顿只在下一次绘制或复制前出现一次（GPU 时间与发热更少）。使用标准 Vulkan 1.0，所有 GPU 均支持；"
+                                + "若开启时 GPU 崩溃，会对该驱动自动关闭。关闭：与以前一样完整停顿。立即生效。"),
+                "sin_barreras_compute", true);
         flag(tr("Async shaders", "异步着色器"),
                 tr("A shader the game hasn't used before is translated in the background, and what needs it shows a moment "
                         + "late the first time. Off: the game stops until it's translated (a short freeze).",
@@ -2475,7 +2495,7 @@ final class SettingsMenu {
         "lsfg_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "ge3_res_240", "ge3_res_360", "ge3_res_480", "ge3_res_540", "ge3_res_720", "ge3_res_810", "ge3_res_900", "ge3_res_1080", "ge3_res_1440", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "capture_button_on", "fg_builtin", "fg_target_60", "fg_target_90", "fg_target_120", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "sombras_lejanas_alternas", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "memory_saver_balanced", "memory_saver_strong", "shader_warmup_fast", "sin_bindless_arrays",
+        "migas", "capture_button", "capture_button_on", "fg_builtin", "fg_target_60", "fg_target_90", "fg_target_120", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "sombras_lejanas_alternas", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_barreras_compute", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "memory_saver_balanced", "memory_saver_strong", "shader_warmup_fast", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
