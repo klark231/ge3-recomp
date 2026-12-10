@@ -273,7 +273,7 @@ final class ModFiles {
             ArcPort.Result ported = ArcPort.portTree(new File(work, "romfs"));
             // Loose text tables (text/us/*_us.u16...): put into the game's own, which are in its archives
             TextPort.Result text = TextPort.port(new File(work, "romfs"),
-                    new File(romfs(data), "resource/target/nx/pack/mount/retail"));
+                    new File(romfs(data), "resource/target/nx/pack/mount/retail"), data);
             File dest = freeDir(data, folderName(filename, "Mod"));
             if (!work.renameTo(dest)) throw new IOException("can't make " + dest.getName());
             work = null;

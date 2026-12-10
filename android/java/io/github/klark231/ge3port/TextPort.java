@@ -166,7 +166,7 @@ final class TextPort {
     }
 
     private static final class Entry {
-        String archive;
+        String archive, firstId;
         int hash;
         long offset;
         int size, packed;
@@ -202,8 +202,79 @@ final class TextPort {
         }
     }
 
-    // modRomfs: the mod's romfs/ folder; packs: the game's resource/target/nx/pack/mount/retail
-    static Result port(File modRomfs, File packs) throws IOException {
+    // Every text table in the game's archives (newest archive first, one entry per hash: the one the game uses), with the
+    // first row's TextId. Finding them reads the start of each of the ~88,000 entries (a few minutes on a phone's
+    // storage), so the list is kept in <cacheDir>/text_tables.idx with the archives' sizes and times, and made again
+    // only when they change (another game version).
+    private static List<Entry> textIndex(File packs, List<String> names, File cacheDir) throws IOException {
+        StringBuilder sig = new StringBuilder("ge3 text tables 1");
+        for (String name : names) {
+            File h = new File(packs, name + ".pkh"), k = new File(packs, name + ".pk");
+            sig.append(' ').append(name).append(' ').append(h.length()).append(' ').append(k.length()).append(' ')
+                    .append(k.lastModified());
+        }
+        File idx = cacheDir == null ? null : new File(cacheDir, "text_tables.idx");
+        if (idx != null && idx.isFile()) {
+            List<String> lines = Files.readAllLines(idx.toPath(), StandardCharsets.UTF_8);
+            if (!lines.isEmpty() && lines.get(0).equals(sig.toString())) {
+                List<Entry> out = new ArrayList<>();
+                for (int i = 1; i < lines.size(); i++) {
+                    String[] f = lines.get(i).split("\t", -1);
+                    if (f.length < 6) continue;
+                    Entry e = new Entry();
+                    e.archive = f[0];
+                    e.hash = (int) Long.parseLong(f[1], 16);
+                    e.offset = Long.parseLong(f[2]);
+                    e.size = Integer.parseInt(f[3]);
+                    e.packed = Integer.parseInt(f[4]);
+                    e.firstId = f[5];
+                    out.add(e);
+                }
+                return out;
+            }
+        }
+        List<Entry> out = new ArrayList<>();
+        Set<Integer> seen = new HashSet<>();
+        for (String name : names) {
+            byte[] h = Files.readAllBytes(new File(packs, name + ".pkh").toPath());
+            if (h.length < 8) continue;
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(h);  // big-endian
+            int count = b.getInt(4);
+            try (RandomAccessFile pk = new RandomAccessFile(new File(packs, name + ".pk"), "r")) {
+                for (int i = 0; i < count && 8 + i * 24 + 24 <= h.length; i++) {
+                    Entry e = new Entry();
+                    e.archive = name;
+                    e.hash = b.getInt(8 + i * 24);
+                    e.offset = b.getLong(8 + i * 24 + 8);
+                    e.size = b.getInt(8 + i * 24 + 16);
+                    e.packed = b.getInt(8 + i * 24 + 20);
+                    if (seen.contains(e.hash) || e.size < 16 || e.size > (32 << 20)) continue;
+                    byte[] head = read(pk, e, 512);
+                    if (head == null || head.length < 2) continue;
+                    e.firstId = firstId(head);
+                    if (e.firstId == null || e.firstId.indexOf('\t') >= 0 || e.firstId.indexOf('\n') >= 0) continue;
+                    seen.add(e.hash);
+                    out.add(e);
+                }
+            }
+        }
+        if (idx != null) {
+            StringBuilder sb = new StringBuilder(sig).append('\n');
+            for (Entry e : out)
+                sb.append(e.archive).append('\t').append(String.format(Locale.ROOT, "%08x", e.hash)).append('\t')
+                        .append(e.offset).append('\t').append(e.size).append('\t').append(e.packed).append('\t')
+                        .append(e.firstId).append('\n');
+            File tmp = new File(cacheDir, "text_tables.idx.tmp");
+            Files.write(tmp.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+            //noinspection ResultOfMethodCallIgnored
+            tmp.renameTo(idx);
+        }
+        return out;
+    }
+
+    // modRomfs: the mod's romfs/ folder; packs: the game's resource/target/nx/pack/mount/retail; cacheDir: where the
+    // index of the game's text tables is kept (text_tables.idx)
+    static Result port(File modRomfs, File packs, File cacheDir) throws IOException {
         Result r = new Result();
         // The mod's text tables, by language
         Map<String, Map<String, Map<String, Map<String, String>>>> mod = new HashMap<>();  // language -> file -> rows
@@ -252,48 +323,33 @@ final class TextPort {
             return pa ? b.compareTo(a) : a.compareTo(b);
         });
         List<GameTable> game = new ArrayList<>();
-        Set<Integer> seen = new HashSet<>();
-        for (String name : names) {
-            byte[] h = Files.readAllBytes(new File(packs, name + ".pkh").toPath());
-            if (h.length < 8) continue;
-            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(h);  // big-endian
-            int count = b.getInt(4);
-            try (RandomAccessFile pk = new RandomAccessFile(new File(packs, name + ".pk"), "r")) {
-                for (int i = 0; i < count && 8 + i * 24 + 24 <= h.length; i++) {
-                    Entry e = new Entry();
-                    e.archive = name;
-                    e.hash = b.getInt(8 + i * 24);
-                    e.offset = b.getLong(8 + i * 24 + 8);
-                    e.size = b.getInt(8 + i * 24 + 16);
-                    e.packed = b.getInt(8 + i * 24 + 20);
-                    if (seen.contains(e.hash) || e.size < 16 || e.size > (32 << 20)) continue;
-                    byte[] head = read(pk, e, 8192);
-                    if (head == null || head.length < 2) continue;
-                    int b0 = head[0] & 0xff, b1 = head[1] & 0xff;
-                    if (!((b0 == 0xff && b1 == 0xfe) || (b0 == 0xfe && b1 == 0xff))) continue;
-                    String first = firstId(head);
-                    if (first == null || !firstIds.contains(first)) continue;
-                    byte[] data = read(pk, e, Integer.MAX_VALUE);
-                    Table t = data == null ? null : parse(data);
-                    if (t == null) continue;
-                    seen.add(e.hash);
-                    Set<String> ids = t.rows().keySet();
-                    boolean shares = false;
-                    for (String id : ids)
-                        if (allIds.contains(id)) {
-                            shares = true;
-                            break;
-                        }
-                    if (!shares) continue;
-                    String lang = language(t);
-                    if (!mod.containsKey(lang)) continue;
-                    GameTable g = new GameTable();
-                    g.entry = e;
-                    g.ids = new HashSet<>(ids);
-                    g.language = lang;
-                    game.add(g);
-                }
+        Map<String, RandomAccessFile> open = new HashMap<>();
+        try {
+            for (Entry e : textIndex(packs, names, cacheDir)) {
+                if (!firstIds.contains(e.firstId)) continue;
+                RandomAccessFile pk = open.get(e.archive);
+                if (pk == null) open.put(e.archive, pk = new RandomAccessFile(new File(packs, e.archive + ".pk"), "r"));
+                byte[] data = read(pk, e, Integer.MAX_VALUE);
+                Table t = data == null ? null : parse(data);
+                if (t == null) continue;
+                Set<String> ids = t.rows().keySet();
+                boolean shares = false;
+                for (String id : ids)
+                    if (allIds.contains(id)) {
+                        shares = true;
+                        break;
+                    }
+                if (!shares) continue;
+                String lang = language(t);
+                if (!mod.containsKey(lang)) continue;
+                GameTable g = new GameTable();
+                g.entry = e;
+                g.ids = new HashSet<>(ids);
+                g.language = lang;
+                game.add(g);
             }
+        } finally {
+            for (RandomAccessFile f : open.values()) f.close();
         }
 
         // Each game table -> the mod table of its language with the most TextIds in common (at least a quarter of the

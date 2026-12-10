@@ -818,7 +818,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
             new SettingsMenu(this, controls).show();
             return;
         }
-        Toast.makeText(this, request == IMPORT_MOD ? "Adding the mod… (a text mod takes up to a minute)" : "Adding the cheats…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, request == IMPORT_MOD ? "Adding the mod… (a text mod: a few minutes the first time, then seconds)" : "Adding the cheats…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             String done;
             boolean game = false;
