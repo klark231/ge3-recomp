@@ -1,8 +1,8 @@
-# GOD EATER 3: turn a loose-file text mod (made for the PC version: resource/common/database/text/us/*_us.u16, as the
-# Indonesian packs are) into one the Switch game uses.
+# GOD EATER 3: turn a loose-file text mod (resource/common/database/text/us/*_us.u16, the names extractors give the
+# game's text tables, as the Indonesian packs are) into one the game uses.
 #
-# The Switch game's text tables are in its PK archives, found by a hash of a path that isn't the PC one, so a PC
-# mod's files are never asked for. This finds the game's own tables by content (UTF-16 tables whose first row is
+# The game's text tables are in its PK archives, found by a hash of a path that isn't the one extractors give them,
+# so such a mod's files are never asked for. This finds the game's own tables by content (UTF-16 tables whose first row is
 # TextId, TextType, Text, ...), matches each of the mod's tables to the game's table of the chosen language with the
 # same TextIds, and writes the game's table with the mod's Text and SubTitles put in row by row (rows the mod hasn't
 # stay as the game has them: the Switch version has rows the PC one doesn't, and the other way round). Written as
@@ -155,29 +155,22 @@ for k, g in enumerate(game):
 report = []
 done = 0
 replaced_rows = 0
-# First the best game table for every mod table; two mod files on one table (a trial version's text, say): the one
-# with more TextIds in common gets it
+# Every game table of that language -> the mod table with the most TextIds in common (at least a quarter of the mod
+# table's): each copy of a table gets the mod's lines (the game has several: archive00's resource/common/database/ and
+# archive_patch10's database_v250/, the 2.50 update's)
 choice = {}
-for mname in sorted(mod_tables):
-    mrows = mod_tables[mname]
-    common = collections.Counter()
-    for tid in mrows:
-        for k in by_id.get(tid, ()):
-            common[k] += 1
+for k, (hsh, ids, glang, _) in enumerate(game):
+    if glang != lang:
+        continue
     best = None
-    for k, n in common.most_common():
-        if game[k][2] == lang and (best is None or n > best[1]):
-            best = (k, n)
-    if not best or best[1] < max(1, len(mrows) // 4):
-        report.append("%s: no %s table with its TextIds in the game" % (mname, lang))
-        continue
-    other = choice.get(best[0])
-    if other and other[1] >= best[1]:
-        report.append("%s: same table as %s, which has more rows in it: left out" % (mname, other[0]))
-        continue
-    if other:
-        report.append("%s: same table as %s, which has fewer rows in it: left out" % (other[0], mname))
-    choice[best[0]] = (mname, best[1])
+    for mname, mrows in mod_tables.items():
+        n = sum(1 for tid in mrows if tid in ids)
+        if n >= max(1, len(mrows) // 4) and (best is None or n > best[1]):
+            best = (mname, n)
+    if best:
+        choice[k] = best
+for mname in sorted(set(mod_tables) - {c[0] for c in choice.values()}):
+    report.append("%s: no %s table with its TextIds in the game" % (mname, lang))
 with zipfile.ZipFile(out + ".tmp", "w", zipfile.ZIP_DEFLATED) as z:
     for k, (mname, n_common) in sorted(choice.items(), key=lambda kv: kv[1][0]):
         mrows = mod_tables[mname]
@@ -213,7 +206,8 @@ with zipfile.ZipFile(out + ".tmp", "w", zipfile.ZIP_DEFLATED) as z:
 os.replace(out + ".tmp", out)
 langs = collections.Counter(g[2] for g in game)
 print("game tables by language: " + ", ".join("%s %d" % kv for kv in langs.most_common()))
-print("mod tables matched: %d of %d, %d rows replaced" % (done, len(mod_tables), replaced_rows))
+print("mod tables used: %d of %d, put into %d of the game's tables, %d rows replaced" % (
+    len({c[0] for c in choice.values()}), len(mod_tables), done, replaced_rows))
 print("Mod: %s\nImport it in the port (Settings -> Mods -> Import; remove the old one), Game language: %s." % (
     out, {"en": "English", "fr": "French", "de": "German", "it": "Italian", "es": "Spanish", "ja": "Japanese",
           "ko": "Korean", "zh": "Traditional Chinese"}.get(lang, lang)))

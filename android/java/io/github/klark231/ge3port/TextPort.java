@@ -17,9 +17,10 @@ import java.util.Set;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 
-// PC text mods on the Switch game (as tools/ge3_textmod.py does, at import). A PC text mod replaces
-// resource/common/database/text/<language>/*_<language>.u16 (UTF-16 tables: TextId, TextType, Text, ...), but the Switch
-// game's text tables are in its PK archives under hashes of other paths, so those files are never asked for. Each of
+// Loose text mods on the game (as tools/ge3_textmod.py does, at import). A text mod made of
+// resource/common/database/text/<language>/*_<language>.u16 files (UTF-16 tables: TextId, TextType, Text, ...: the names
+// extractors give them) is never asked for: the game finds its text tables in its PK archives by a hash of a path that
+// isn't that one, and has several copies of them (the 2.50 update's database_v250/ among them). Each of
 // the mod's tables is matched to the game's table of its language (from the mod's folder: us, fr, ge, it, sp, jp, kr,
 // tw...) with the most TextIds in common, and that table is written with the mod's Text and SubTitles put in by TextId
 // (rows only one version has stay as the game has them) as resource/pkhash/<hash>.u16, which the runtime puts into the
@@ -28,7 +29,7 @@ final class TextPort {
     private TextPort() {}
 
     static final class Result {
-        int tables, rows, unmatched;
+        int tables, rows, unmatched, files;  // tables: the game's written; files: the mod's that went into them
         String language = "";
 
         boolean changed() { return tables > 0; }
@@ -148,6 +149,22 @@ final class TextPort {
         return best;
     }
 
+    // The first row's TextId of a table's start (null if it isn't a text table): a game table and the mod's from it
+    // begin with the same row, so only the tables whose first TextId is one of the mod's are read whole
+    private static String firstId(byte[] head) {
+        if (head.length < 4) return null;
+        Charset cs;
+        if ((head[0] & 0xff) == 0xff && (head[1] & 0xff) == 0xfe) cs = StandardCharsets.UTF_16LE;
+        else if ((head[0] & 0xff) == 0xfe && (head[1] & 0xff) == 0xff) cs = StandardCharsets.UTF_16BE;
+        else return null;
+        String text = new String(head, 2, (head.length - 2) & ~1, cs);
+        if (!text.startsWith("TextId\t")) return null;
+        int nl = text.indexOf('\n');
+        if (nl < 0) return null;
+        int tab = text.indexOf('\t', nl + 1);
+        return tab < 0 ? null : text.substring(nl + 1, tab);
+    }
+
     private static final class Entry {
         String archive;
         int hash;
@@ -170,7 +187,7 @@ final class TextPort {
         Inflater inf = new Inflater();
         try {
             inf.setInput(raw);
-            byte[] out = new byte[limit < stored ? Math.min(e.size, 64) : e.size];
+            byte[] out = new byte[limit < stored ? Math.min(e.size, 2048) : e.size];
             int n = 0;
             while (n < out.length && !inf.finished()) {
                 int got = inf.inflate(out, n, out.length - n);
@@ -192,6 +209,7 @@ final class TextPort {
         Map<String, Map<String, Map<String, Map<String, String>>>> mod = new HashMap<>();  // language -> file -> rows
         Map<String, File> files = new HashMap<>();
         Set<String> allIds = new HashSet<>();
+        Set<String> firstIds = new HashSet<>();
         List<File> stack = new ArrayList<>();
         stack.add(new File(modRomfs, "resource"));
         while (!stack.isEmpty()) {
@@ -210,6 +228,11 @@ final class TextPort {
                 Table t = parse(Files.readAllBytes(k.toPath()));
                 if (t == null) continue;
                 Map<String, Map<String, String>> rows = t.rows();
+                if (t.lines.size() > 1) {
+                    String first = strip(t.lines.get(1));
+                    int tab = first.indexOf('\t');
+                    if (tab > 0) firstIds.add(first.substring(0, tab));
+                }
                 mod.computeIfAbsent(lang, x -> new HashMap<>()).put(rel, rows);
                 files.put(rel, k);
                 allIds.addAll(rows.keySet());
@@ -244,10 +267,12 @@ final class TextPort {
                     e.size = b.getInt(8 + i * 24 + 16);
                     e.packed = b.getInt(8 + i * 24 + 20);
                     if (seen.contains(e.hash) || e.size < 16 || e.size > (32 << 20)) continue;
-                    byte[] head = read(pk, e, 512);
+                    byte[] head = read(pk, e, 8192);
                     if (head == null || head.length < 2) continue;
                     int b0 = head[0] & 0xff, b1 = head[1] & 0xff;
                     if (!((b0 == 0xff && b1 == 0xfe) || (b0 == 0xfe && b1 == 0xff))) continue;
+                    String first = firstId(head);
+                    if (first == null || !firstIds.contains(first)) continue;
                     byte[] data = read(pk, e, Integer.MAX_VALUE);
                     Table t = data == null ? null : parse(data);
                     if (t == null) continue;
@@ -271,40 +296,34 @@ final class TextPort {
             }
         }
 
-        // Each mod table -> the game table of its language with the most TextIds in common; two mod files on one table:
-        // the one with more in common
+        // Each game table -> the mod table of its language with the most TextIds in common (at least a quarter of the
+        // mod table's). Every copy of a table gets the mod's lines: the game has several (archive00's
+        // resource/common/database/ and archive_patch10's database_v250/, the 2.50 update's)
         Map<GameTable, String> choice = new HashMap<>();
-        Map<GameTable, Integer> choiceCommon = new HashMap<>();
         Map<String, String> langOf = new HashMap<>();
-        for (Map.Entry<String, Map<String, Map<String, Map<String, String>>>> byLang : mod.entrySet()) {
-            for (Map.Entry<String, Map<String, Map<String, String>>> m : byLang.getValue().entrySet()) {
-                langOf.put(m.getKey(), byLang.getKey());
-                GameTable best = null;
-                int bestN = 0;
-                for (GameTable g : game) {
-                    if (!g.language.equals(byLang.getKey())) continue;
-                    int n = 0;
-                    for (String id : m.getValue().keySet())
-                        if (g.ids.contains(id)) n++;
-                    if (n > bestN) {
-                        best = g;
-                        bestN = n;
-                    }
+        Set<String> matchedMod = new HashSet<>();
+        for (Map.Entry<String, Map<String, Map<String, Map<String, String>>>> byLang : mod.entrySet())
+            for (String f : byLang.getValue().keySet()) langOf.put(f, byLang.getKey());
+        for (GameTable g : game) {
+            Map<String, Map<String, Map<String, String>>> tables = mod.get(g.language);
+            if (tables == null) continue;
+            String best = null;
+            int bestN = 0;
+            for (Map.Entry<String, Map<String, Map<String, String>>> m : tables.entrySet()) {
+                int n = 0;
+                for (String id : m.getValue().keySet())
+                    if (g.ids.contains(id)) n++;
+                if (n > bestN && n >= Math.max(1, m.getValue().size() / 4)) {
+                    best = m.getKey();
+                    bestN = n;
                 }
-                if (best == null || bestN < Math.max(1, m.getValue().size() / 4)) {
-                    r.unmatched++;
-                    continue;
-                }
-                Integer had = choiceCommon.get(best);
-                if (had != null && had >= bestN) {
-                    r.unmatched++;
-                    continue;
-                }
-                if (had != null) r.unmatched++;
-                choice.put(best, m.getKey());
-                choiceCommon.put(best, bestN);
             }
+            if (best == null) continue;
+            choice.put(g, best);
+            matchedMod.add(best);
         }
+        r.unmatched = langOf.size() - matchedMod.size();
+        r.files = matchedMod.size();
 
         // The game's table with the mod's lines in it, under its hash
         File out = new File(modRomfs, "resource/pkhash");

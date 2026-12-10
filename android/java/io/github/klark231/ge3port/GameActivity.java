@@ -818,7 +818,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
             new SettingsMenu(this, controls).show();
             return;
         }
-        Toast.makeText(this, request == IMPORT_MOD ? "Adding the mod…" : "Adding the cheats…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, request == IMPORT_MOD ? "Adding the mod… (a text mod takes up to a minute)" : "Adding the cheats…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             String done;
             boolean game = false;
@@ -833,6 +833,9 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
                 }
             } catch (java.io.IOException | RuntimeException e) {
                 done = "Couldn't add it: " + e.getMessage();
+            } catch (OutOfMemoryError e) {
+                // (an Error: without this the thread died and the "Adding the mod…" toast was all there was)
+                done = "Couldn't add it: not enough memory to unpack it here";
             }
             final String msg = done;
             final boolean restart = game;

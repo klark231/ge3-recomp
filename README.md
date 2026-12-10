@@ -35,9 +35,10 @@ English text, `resource/common/database/text/us/`) go in through **Settings → 
 game takes those files over the ones in its archives. Set Game language to the one the mod replaces (English for
 `text/us/`).
 
-Text mods made for the PC version (`resource/common/database/text/us/*_us.u16`, such as the Indonesian packs) name
-files the Switch game doesn't ask for. Importing one converts it: each of its tables is matched to the Switch game's
-table of that language by TextId and written into the game's archives (the import message says how many, and which
+Loose text mods (`resource/common/database/text/us/*_us.u16`, the names extractors give the game's text tables, such
+as the Indonesian packs) name files the game doesn't ask for: it finds its text in its archives by another path, and
+has several copies (the 2.50 update's `database_v250/` among them). Importing one converts it: every copy of each
+table is matched by TextId and gets the mod's lines in the game's archives (the import message says how many, and which
 Game language to set). `tools/ge3_textmod.py` does the same on a PC or in Termux, to share a converted zip.
 
 ### Simplified Chinese

@@ -271,7 +271,7 @@ final class ModFiles {
                         ? "only PC textures and models in it (resource/target/win/), which the Switch game can't read yet"
                         : "nothing for the game in it (no romfs/, resource/ or cheats/ folder)");
             ArcPort.Result ported = ArcPort.portTree(new File(work, "romfs"));
-            // PC text tables (text/us/*_us.u16...): put on the Switch game's tables, which are in its archives
+            // Loose text tables (text/us/*_us.u16...): put into the game's own, which are in its archives
             TextPort.Result text = TextPort.port(new File(work, "romfs"),
                     new File(romfs(data), "resource/target/nx/pack/mount/retail"));
             File dest = freeDir(data, folderName(filename, "Mod"));
@@ -293,9 +293,10 @@ final class ModFiles {
             if (text.changed()) {
                 String lang = text.language.equals("en") ? "English" : text.language.equals("zh") ? "Traditional Chinese"
                         : text.language;
-                m.append(". Text: ").append(text.tables).append(" PC table(s) put on the Switch game's (")
-                        .append(text.rows).append(" lines); set Game language to ").append(lang);
-                if (text.unmatched > 0) m.append(" (").append(text.unmatched).append(" table(s) with no match)");
+                m.append(". Text: ").append(text.files).append(" text file(s) put into ").append(text.tables)
+                        .append(" of the game's text tables (").append(text.rows).append(" lines); set Game language to ")
+                        .append(lang);
+                if (text.unmatched > 0) m.append(" (").append(text.unmatched).append(" file(s) with no match)");
             }
             if (in.pcOnly > 0)
                 m.append(". Left out: ").append(in.pcOnly).append(" PC texture/model file(s) (resource/target/win/), "
